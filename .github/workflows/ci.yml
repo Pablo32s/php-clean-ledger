@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  quality:
+    name: PHP 8.4 — PHPStan & PHPUnit
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: ledger
+          POSTGRES_USER: ledger
+          POSTGRES_PASSWORD: ledger_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ledger -d ledger"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql
+          tools: composer:v2
+
+      - name: Validate composer.json
+        run: composer validate --strict
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Static analysis (PHPStan level 8)
+        run: make stan
+
+      - name: Apply SQL migrations
+        env:
+          PGPASSWORD: ledger_ci
+        run: |
+          for f in migrations/*.sql; do
+            echo "Applying $f..."
+            psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U ledger -d ledger -f "$f"
+          done
+
+      - name: Run test suite (PHPUnit + PG16 + Redis 7)
+        env:
+          DATABASE_URL: postgres://ledger:ledger_ci@127.0.0.1:5432/ledger
+          REDIS_URL: redis://127.0.0.1:6379/0
+        run: make test
